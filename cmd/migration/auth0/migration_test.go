@@ -1,6 +1,7 @@
 package auth0
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -296,6 +297,111 @@ func Test_createHumanUsers_EmailVerification(t *testing.T) {
 // Helper function to create bool pointer
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+// Test_Cmd_emailVerified runs the command the way the binary does. The tests
+// above reach the "flag not set" case by assigning verifiedEmails = nil, which
+// is a state the command itself cannot produce, so they cannot catch a flag
+// that is never resolved.
+func Test_Cmd_emailVerified(t *testing.T) {
+	original := verifiedEmails
+	t.Cleanup(func() { verifiedEmails = original })
+
+	migration.OrganizationID = "123"
+	migration.Timeout = 30 * time.Minute
+	migration.MultiLine = false
+	migration.OutputPath = filepath.Join(outDir, "emailVerified.json")
+
+	auth0Data := map[string]bool{
+		"john@example.com":     true,
+		"jane@example.com":     false,
+		"minimal@example.com":  false,
+		"bob@example.com":      true,
+		"onlyname@example.com": true,
+	}
+	all := func(v bool) map[string]bool {
+		m := make(map[string]bool, len(auth0Data))
+		for email := range auth0Data {
+			m[email] = v
+		}
+		return m
+	}
+
+	tests := []struct {
+		name string
+		args []string
+		want map[string]bool
+	}{
+		{
+			name: "flag not set keeps the Auth0 value of every user",
+			want: auth0Data,
+		},
+		{
+			name: "flag set to true verifies every user",
+			args: []string{"--email-verified=true"},
+			want: all(true),
+		},
+		{
+			name: "flag set to false unverifies every user",
+			args: []string{"--email-verified=false"},
+			want: all(false),
+		},
+		{
+			name: "flag without a value verifies every user",
+			args: []string{"--email-verified"},
+			want: all(true),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Cmd is a package level singleton, so drop the parse state of the
+			// previous subtest to keep these cases independent of their order.
+			flag := Cmd.Flags().Lookup("email-verified")
+			require.NoError(t, flag.Value.Set(flag.DefValue))
+			flag.Changed = false
+
+			t.Cleanup(func() {
+				require.NoError(t, os.RemoveAll(migration.OutputPath))
+			})
+
+			Cmd.SetArgs(append([]string{"--users", userFile, "--passwords", passwordFile}, tt.args...))
+			require.NoError(t, Cmd.Execute())
+
+			assert.Equal(t, tt.want, readEmailVerified(t, migration.OutputPath))
+		})
+	}
+}
+
+// readEmailVerified returns the isEmailVerified value of every user in an
+// import file, keyed by email address.
+func readEmailVerified(t *testing.T, path string) map[string]bool {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	var out struct {
+		DataOrgs struct {
+			Orgs []struct {
+				HumanUsers []struct {
+					User struct {
+						Email struct {
+							Email           string `json:"email"`
+							IsEmailVerified bool   `json:"isEmailVerified"`
+						} `json:"email"`
+					} `json:"user"`
+				} `json:"humanUsers"`
+			} `json:"orgs"`
+		} `json:"dataOrgs"`
+	}
+	require.NoError(t, json.Unmarshal(data, &out))
+	require.Len(t, out.DataOrgs.Orgs, 1)
+
+	verified := make(map[string]bool)
+	for _, u := range out.DataOrgs.Orgs[0].HumanUsers {
+		verified[u.User.Email.Email] = u.User.Email.IsEmailVerified
+	}
+	return verified
 }
 
 func Test_mapAuth0LocaleToZitadelLanguage(t *testing.T) {

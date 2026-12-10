@@ -14,20 +14,31 @@ var Cmd = &cobra.Command{
 	Use:   "auth0",
 	Short: "Transform the exported Auth0 users and passwords to a ZITADEL import JSON",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// Flags().BoolP returns a non-nil pointer whether or not the flag was
+		// passed, so the pointer on its own cannot express "unset". The flag
+		// set is the only thing that knows, so resolve the override here.
+		verifiedEmails = nil
+		if cmd.Flags().Changed("email-verified") {
+			verifiedEmails = &flagEmailVerified
+		}
 		return migrate()
 	},
 }
 
 var (
-	userPath       string
-	passwordPath   string
+	userPath          string
+	passwordPath      string
+	flagEmailVerified bool
+
+	// verifiedEmails stays nil when --email-verified was not passed, so that
+	// the email_verified value of each Auth0 user is kept as it is.
 	verifiedEmails *bool
 )
 
 func init() {
 	Cmd.Flags().StringVar(&userPath, "users", "./users.json", "path to the users.json")
 	Cmd.Flags().StringVar(&passwordPath, "passwords", "./passwords.json", "path to the passwords.json")
-	verifiedEmails = Cmd.Flags().BoolP("email-verified", "", false, "override email verification status: true=all verified, false=all unverified, unset=use Auth0 data")
+	Cmd.Flags().BoolVar(&flagEmailVerified, "email-verified", false, "override email verification status: true=all verified, false=all unverified, unset=use Auth0 data")
 }
 
 type user struct {
